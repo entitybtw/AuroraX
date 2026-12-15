@@ -1,12 +1,14 @@
 # syntax=docker/dockerfile:1
 
-# UI build stage — build dashboard UI with Node.js
-FROM --platform=$BUILDPLATFORM node:22-alpine3.23 AS ui-builder
+# UI build stage — build dashboard UI with Bun.
+# The repo commits bun.lock (not pnpm-lock.yaml), so Bun is the only package
+# manager that can install reproducibly here.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.2-alpine AS ui-builder
 
 WORKDIR /app
 
 COPY dashboard-ui ./dashboard-ui
-RUN cd dashboard-ui && corepack enable && pnpm install --no-frozen-lockfile && pnpm build
+RUN cd dashboard-ui && bun install --frozen-lockfile && bun run build
 
 # Go build stage — run on the build host's native arch for speed, cross-compile for target
 FROM --platform=$BUILDPLATFORM golang:1.26.4-alpine3.23 AS builder
@@ -47,9 +49,11 @@ RUN mkdir -p /app/.cache /app/data && touch /app/.cache/.keep /app/data/.keep
 # ---------------------------------------------------------------------------
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 
-# Copy binary and runtime config
+# Copy binary and runtime config.
+# /app/configs must stay writable by the runtime user: the dashboard persists
+# provider/pool/settings overrides as YAML/JSON files next to config.yaml.
 COPY --from=builder /aurora /aurora
-COPY --from=builder /app/configs/*.yaml /app/configs/
+COPY --from=builder --chown=65532:65532 /app/configs /app/configs
 
 # Create writable .cache and data directories for nonroot user (UID=65532)
 COPY --from=builder --chown=65532:65532 /app/.cache /app/.cache
@@ -89,8 +93,9 @@ RUN apk add --no-cache curl unzip ca-certificates && \
 FROM debian:bookworm-slim AS runtime-sidecar
 
 # ca-certificates lets the sidecar verify upstream TLS certificates.
+# curl+jq are used by the boot-time extensions seeder.
 RUN apt-get update && \
-	apt-get install -y --no-install-recommends ca-certificates && \
+	apt-get install -y --no-install-recommends ca-certificates curl jq && \
 	rm -rf /var/lib/apt/lists/*
 
 # Copy the Bun runtime and the sidecar for extension-driven fingerprinting.
@@ -102,14 +107,20 @@ COPY internal/providers/sidecarclient/sidecar /opt/sidecar
 ARG SOURCE_CACHE_BUST=0
 RUN echo "runtime source cache bust: ${SOURCE_CACHE_BUST}"
 COPY --from=builder /aurora /aurora
-COPY --from=builder /app/configs/*.yaml /app/configs/
+COPY --from=builder --chown=65532:65532 /app/configs /app/configs
+
+# Extensions shipped in the image. The entrypoint imports them through the
+# admin API on first boot and applies the ones listed in AURORA_SEED_APPLY.
+ARG EXTENSIONS_SEED=extensions-seed
+COPY ${EXTENSIONS_SEED} /opt/aurorax-extensions
 
 # Create writable .cache and data directories for the runtime user (UID=65532)
 RUN mkdir -p /app/.cache /app/data && \
-	chown -R 65532:65532 /app /opt/sidecar
+	chown -R 65532:65532 /app /opt/sidecar /opt/aurorax-extensions
 
 COPY build/docker-entrypoint.sh /docker-entrypoint.sh
-RUN chmod +x /docker-entrypoint.sh
+COPY build/seed-extensions.sh /usr/local/bin/seed-extensions.sh
+RUN chmod +x /docker-entrypoint.sh /usr/local/bin/seed-extensions.sh
 
 # Default to routing through the local sidecar when the image variant is used.
 # Operators can set AURORA_SIDECAR_ENABLED=false to disable it at runtime

@@ -63,4 +63,10 @@ if [ "$SIDECAR_ENABLED" = "true" ] && [ -f "$SIDECAR_DIR/adapter.js" ]; then
 	trap 'kill "$SIDECAR_PID" 2>/dev/null || true' TERM INT
 fi
 
-exec /aurora "$@"
+# Run the gateway in the background so the extension seeder can talk to its
+# admin API, then hand the pid back to the container runtime.
+/aurora "$@" &
+GATEWAY_PID=$!
+trap 'kill "$GATEWAY_PID" "${SIDECAR_PID:-}" 2>/dev/null || true' TERM INT
+/usr/local/bin/seed-extensions.sh || true
+wait "$GATEWAY_PID"
