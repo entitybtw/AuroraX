@@ -63,6 +63,61 @@ if [ "$SIDECAR_ENABLED" = "true" ] && [ -f "$SIDECAR_DIR/adapter.js" ]; then
 	trap 'kill "$SIDECAR_PID" 2>/dev/null || true' TERM INT
 fi
 
+# Optional tunnel core for the VPN Support extension. The extension switches
+# its selector through the Clash API and routes egress through the local SOCKS
+# listeners defined here. When AURORA_SINGBOX_SOURCE is set and no rendered
+# config exists yet, the endpoints the extension selected are rendered into
+# one: SOCKS on 1080 (the address the extension binds providers to) plus
+# 11001+ for the remaining nodes.
+SINGBOX_CONFIG="${AURORA_SINGBOX_CONFIG:-}"
+if [ -n "${AURORA_SINGBOX_SOURCE:-}" ] && [ ! -s "$SINGBOX_CONFIG" ]; then
+	STATE="${AURORA_SINGBOX_STATE:-configs/extensions/vpn-support/vpn-support-state.json}"
+	if [ -s "$STATE" ]; then
+		python3 /opt/singbox/gen.py --state "$STATE" --source "$AURORA_SINGBOX_SOURCE" \
+			--out "$SINGBOX_CONFIG" || echo "sing-box: config generation failed" >&2
+	else
+		echo "sing-box: no extension state at $STATE yet, starting without it" >&2
+	fi
+fi
+if [ -n "$SINGBOX_CONFIG" ] && [ -f "$SINGBOX_CONFIG" ]; then
+	# A leftover sing-box from a previous failed start keeps 1080 bound and
+	# makes the new one die silently, leaving every egress exit unreachable.
+	# Reap it first so a restart always yields a listening core.
+	for pid_dir in /proc/[0-9]*; do
+		pid="${pid_dir#/proc/}"
+		[ "$pid" = "$$" ] && continue
+		if tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null | grep -q '^/usr/local/bin/sing-box run'; then
+			kill "$pid" 2>/dev/null || true
+			sleep 0.2
+			kill -9 "$pid" 2>/dev/null || true
+		fi
+	done
+
+	/usr/local/bin/sing-box run -c "$SINGBOX_CONFIG" &
+	SINGBOX_PID=$!
+
+	# Fail loudly when the core cannot bind instead of leaving providers on a
+	# dead socks5://127.0.0.1:1080.
+	i=0
+	while [ "$i" -lt 20 ]; do
+		if ! kill -0 "$SINGBOX_PID" 2>/dev/null; then
+			echo "sing-box: exited during startup (port 1080 busy or bad config)" >&2
+			break
+		fi
+		if curl -s -m 1 -o /dev/null http://127.0.0.1:9090/version; then
+			break
+		fi
+		i=$((i + 1))
+		sleep 0.5
+	done
+	if kill -0 "$SINGBOX_PID" 2>/dev/null; then
+		trap 'kill "$SINGBOX_PID" "${SIDECAR_PID:-}" 2>/dev/null || true' TERM INT
+		echo "sing-box: core is up"
+	else
+		echo "sing-box: core is NOT running, egress exits are unavailable" >&2
+	fi
+fi
+
 # Run the gateway in the background so the extension seeder can talk to its
 # admin API, then hand the pid back to the container runtime.
 /aurora "$@" &

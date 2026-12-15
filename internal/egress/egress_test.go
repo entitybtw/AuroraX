@@ -823,3 +823,13 @@ func TestPickDoesNotShortCircuitWhileAnExitHasQuota(t *testing.T) {
 		}
 	}
 }
+
+// A zero round-robin counter must not select cands[-1].
+func TestSelectOneRoundRobinZeroCounter(t *testing.T) {
+	cands := []Candidate{{Name: "a"}, {Name: "b"}}
+	for i := 0; i < 4; i++ {
+		if got := selectOne(cands, StrategyRoundRobin, 0); got.Name == "" {
+			t.Fatalf("selectOne returned an empty candidate")
+		}
+	}
+}

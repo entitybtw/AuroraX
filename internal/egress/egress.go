@@ -813,6 +813,12 @@ func selectOne(cands []Candidate, strategy Strategy, rr uint64) Candidate {
 		}
 		return cands[len(cands)-1]
 	default: // round-robin
+		// rr starts at 1; guard against a zero counter so the modulo never
+		// sees a negative index (int(-1)%n is -1 in Go, which panicked with
+		// "index out of range [-1]").
+		if rr == 0 {
+			rr = 1
+		}
 		return cands[int(rr-1)%len(cands)]
 	}
 }

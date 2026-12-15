@@ -87,20 +87,46 @@ RUN apk add --no-cache curl unzip ca-certificates && \
 	ls -la /bun/bun
 
 # ---------------------------------------------------------------------------
+# sing-box stage — tunnel core used by the VPN Support extension. Its Clash
+# API (127.0.0.1:9090) is how the extension switches the active endpoint, and
+# its local SOCKS listeners are the egress exits the gateway rotates.
+# ---------------------------------------------------------------------------
+FROM alpine:3.23 AS singbox
+
+ARG TARGETARCH
+ARG SINGBOX_VERSION=1.14.9
+RUN apk add --no-cache curl tar && \
+	case "${TARGETARCH}" in \
+		amd64) ARCH=amd64 ;; \
+		arm64) ARCH=arm64 ;; \
+		*) echo "unsupported arch: ${TARGETARCH}" && exit 1 ;; \
+	esac && \
+	curl -fsSL -o /tmp/sing-box.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-${ARCH}.tar.gz" && \
+	mkdir -p /singbox && \
+	tar -xzf /tmp/sing-box.tar.gz -C /singbox --strip-components=1 && \
+	chmod +x /singbox/sing-box
+
+# ---------------------------------------------------------------------------
 # Runtime stage with TLS sidecar — debian-slim + Bun.
 # Build with: docker build --target runtime-sidecar ...
 # (extension-driven TLS sidecar)
 FROM debian:bookworm-slim AS runtime-sidecar
 
 # ca-certificates lets the sidecar verify upstream TLS certificates.
-# curl+jq are used by the boot-time extensions seeder.
+# curl+jq are used by the boot-time extensions seeder; python3 renders the
+# sing-box config from the endpoints the VPN Support extension selected.
 RUN apt-get update && \
-	apt-get install -y --no-install-recommends ca-certificates curl jq && \
+	apt-get install -y --no-install-recommends ca-certificates curl jq python3 && \
 	rm -rf /var/lib/apt/lists/*
 
 # Copy the Bun runtime and the sidecar for extension-driven fingerprinting.
 COPY --from=bun /bun/bun /usr/local/bin/bun
 COPY internal/providers/sidecarclient/sidecar /opt/sidecar
+
+# Tunnel core for the VPN Support extension (disabled unless a config, or a
+# source to render one from, is provided at runtime).
+COPY --from=singbox /singbox/sing-box /usr/local/bin/sing-box
+COPY build/singbox/gen.py /opt/singbox/gen.py
 
 # Copy binary and runtime config. The cache-bust arg keeps BuildKit from
 # serving a stale cross-stage COPY when the builder's /aurora changes.
