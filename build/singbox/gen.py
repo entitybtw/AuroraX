@@ -55,9 +55,12 @@ def main():
     if not keys:
         keys = [""] * len(names)
 
-    inbounds, outbounds, rules, meta = [], [], [], []
-    used_ports, skipped = set(), []
-
+    # The extension binds providers to socks5://127.0.0.1:1080, so the first
+    # usable endpoint must own that port. Any endpoint without a resolvable
+    # definition is dropped before port assignment, which keeps 1080 on a
+    # node that actually exists.
+    resolved = []
+    skipped = []
     for idx, name in enumerate(names):
         key = keys[idx] if idx < len(keys) else ""
         parts = key.split("|")
@@ -72,7 +75,12 @@ def main():
         if not topic:
             skipped.append((name, key, "no matching outbound in source"))
             continue
+        resolved.append((name, host, port, topic))
 
+    inbounds, outbounds, rules, meta = [], [], [], []
+    used_ports = set()
+
+    for name, host, port, topic in resolved:
         port_local = BASE_PORT if not inbounds else EXTRA_PORT + len(inbounds) - 1
         while port_local in used_ports:
             port_local += 1
