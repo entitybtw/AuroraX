@@ -1198,7 +1198,15 @@ func (h *Handler) ImportExtension(c *echo.Context) error {
 		Files map[string]string `json:"files"`
 	}
 	sourceURL := ""
-	if err := json.Unmarshal(body, &envelope); err == nil && envelope.URL != "" {
+	// Only trust envelope.Files when the envelope decoded cleanly. A manifest
+	// posted with embedded files (files entries as objects/arrays) fails this
+	// decode, and encoding/json still leaves the map populated with empty
+	// strings — applying it would wipe the content carried by the document.
+	envelopeOK := false
+	if err := json.Unmarshal(body, &envelope); err == nil {
+		envelopeOK = true
+	}
+	if envelopeOK && envelope.URL != "" {
 		fetched, ferr := fetchExtensionFromURL(envelope.URL)
 		if ferr != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": ferr.Error()})
@@ -1219,15 +1227,17 @@ func (h *Handler) ImportExtension(c *echo.Context) error {
 	}
 	// Operator-supplied companion files win over anything the manifest could
 	// fetch: they are the answer to a missing_files challenge.
-	for key, content := range envelope.Files {
-		entry, ok := ext.Files[key]
-		if !ok {
-			return c.JSON(http.StatusBadRequest, map[string]string{
-				"error": fmt.Sprintf("uploaded file %q is not referenced by this extension", key),
-			})
+	if envelopeOK {
+		for key, content := range envelope.Files {
+			entry, ok := ext.Files[key]
+			if !ok {
+				return c.JSON(http.StatusBadRequest, map[string]string{
+					"error": fmt.Sprintf("uploaded file %q is not referenced by this extension", key),
+				})
+			}
+			entry.Content = content
+			ext.Files[key] = entry
 		}
-		entry.Content = content
-		ext.Files[key] = entry
 	}
 	// Refs to companion files (e.g. addon .go sources) resolve against the
 	// manifest URL when importing from a URL or store. For a pasted document

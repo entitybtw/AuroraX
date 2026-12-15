@@ -1898,3 +1898,30 @@ func TestExtensionValidate_AcceptsTextareaFields(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// Embedded file content posted as {"content": ...} must survive the import
+// envelope decode: encoding/json fills envelope.Files with empty strings while
+// failing on object values, and those must never overwrite the manifest.
+func TestImportKeepsEmbeddedFileContent(t *testing.T) {
+	t.Setenv("AURORA_EXTENSIONS_PATH", filepath.Join(t.TempDir(), "extensions.json"))
+	store := NewExtensionStore()
+	h := NewHandler(nil, nil, WithExtensionStore(store))
+	e := echo.New()
+	body := `{"id":"embedded","name":"Embedded","type":"sidecar","files":{"addon/main.go":{"content":"package main\n"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/sidecar/extensions/import", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	if err := h.ImportExtension(c); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	saved, ok := store.Get("embedded")
+	if !ok {
+		t.Fatal("extension not stored")
+	}
+	if got := saved.Files["addon/main.go"].Content; got != "package main\n" {
+		t.Fatalf("embedded content lost on import: %q", got)
+	}
+}
