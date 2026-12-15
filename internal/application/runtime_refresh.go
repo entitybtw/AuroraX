@@ -463,8 +463,36 @@ func (a *App) dropStartupMergedOverrides(names []string) {
 	}
 }
 
-func (a *App) runtimeRawProviders() map[string]config.RawProviderConfig {
-	if a == nil {
+// keepDeclaredModelMetadata carries metadata declared in config.yaml onto the
+// model list a dashboard override replaced. Overrides keep bare IDs only, so
+// every declared context window / capability block would otherwise be lost on
+// the next runtime refresh.
+func keepDeclaredModelMetadata(base, override []config.RawProviderModel) []config.RawProviderModel {
+	if len(base) == 0 {
+		return override
+	}
+	if len(override) == 0 {
+		return base
+	}
+	declared := make(map[string]*core.ModelMetadata, len(base))
+	for _, m := range base {
+		if m.Metadata != nil {
+			declared[m.ID] = m.Metadata
+		}
+	}
+	out := make([]config.RawProviderModel, 0, len(override))
+	for _, m := range override {
+		if m.Metadata == nil {
+			if meta, ok := declared[m.ID]; ok {
+				m.Metadata = meta
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func (a *App) runtimeRawProviders() map[string]config.RawProviderConfig {	if a == nil {
 		return nil
 	}
 	out := cloneRawProviderConfigs(a.rawProviders)
@@ -472,6 +500,14 @@ func (a *App) runtimeRawProviders() map[string]config.RawProviderConfig {
 		return out
 	}
 	for name, override := range a.providerOverrides.RawConfigs() {
+		// A dashboard override carries only the model IDs an operator typed.
+		// Replacing the static provider wholesale dropped the metadata that
+		// config.yaml declares for those same models (context_window and
+		// friends), so /v1/models advertised null limits. Keep the declared
+		// metadata for models the override still lists.
+		if base, ok := out[name]; ok {
+			override.Models = keepDeclaredModelMetadata(base.Models, override.Models)
+		}
 		out[name] = override
 	}
 	// Drop providers that were explicitly disabled via the dashboard, including
