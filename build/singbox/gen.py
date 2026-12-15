@@ -44,11 +44,16 @@ def main():
     ap.add_argument("--state", required=True)
     ap.add_argument("--source", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--dead", default="",
+                    help="comma-separated host:port pairs known to be dead; "
+                         "they are dropped before port assignment so 1080 "
+                         "lands on a working endpoint")
     args = ap.parse_args()
 
     state = load(args.state)
     source = load(args.source)
     by_addr = key_index(source)
+    dead = {p.strip() for p in (args.dead or "").split(",") if p.strip()}
 
     names = state.get("selected") or []
     keys = state.get("selected_keys") or []
@@ -75,11 +80,17 @@ def main():
         if not topic:
             skipped.append((name, key, "no matching outbound in source"))
             continue
+        if ("%s:%s" % (host, port)) in dead:
+            skipped.append((name, key, "endpoint does not proxy"))
+            continue
         resolved.append((name, host, port, topic))
 
     inbounds, outbounds, rules, meta = [], [], [], []
     used_ports = set()
 
+    # The VPN Support extension binds providers to socks5://127.0.0.1:1080, so
+    # the first emitted endpoint owns that port. Callers that know an endpoint
+    # is dead can pre-filter `resolved`; the port contract itself stays here.
     for name, host, port, topic in resolved:
         port_local = BASE_PORT if not inbounds else EXTRA_PORT + len(inbounds) - 1
         while port_local in used_ports:

@@ -113,6 +113,24 @@ if [ -n "$SINGBOX_CONFIG" ] && [ -f "$SINGBOX_CONFIG" ]; then
 	if kill -0 "$SINGBOX_PID" 2>/dev/null; then
 		trap 'kill "$SINGBOX_PID" "${SIDECAR_PID:-}" 2>/dev/null || true' TERM INT
 		echo "sing-box: core is up"
+		# Providers are pinned to socks5://127.0.0.1:1080, so a dead first
+		# endpoint degrades every egress request. Report it; never restart
+		# the core from here - a probe failure (403 from the probe target, a
+		# slow node) must not put the gateway into a restart loop.
+		if [ -n "${AURORA_SINGBOX_SOURCE:-}" ]; then
+			probe="$(python3 - "$SINGBOX_CONFIG" <<'PROBE'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+probe = next((o for o in cfg["outbounds"] if o.get("tag") == "vpn-1"), {})
+print("%s:%s" % (probe.get("server", ""), probe.get("server_port", "")))
+PROBE
+)"
+			if [ -n "$probe" ] && [ "$probe" != ":" ] &&
+				! curl -s -m 8 -o /dev/null --socks5-hostname 127.0.0.1:1080 https://api.ipify.org; then
+				echo "sing-box: warning: first endpoint $probe did not answer a probe;" \
+					"rerun the generator with --dead $probe to exclude it" >&2
+			fi
+		fi
 	else
 		echo "sing-box: core is NOT running, egress exits are unavailable" >&2
 	fi
